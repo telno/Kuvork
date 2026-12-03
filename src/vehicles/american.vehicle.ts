@@ -54,7 +54,7 @@ export default class AmericanVehicle extends Vehicle {
   }
 
   public async odometer(): Promise<VehicleOdometer | null> {
-    const response = await this._request(`/ac/v2/enrollment/details/${this.userConfig.username}`, {
+    const response = await this._request(`ac/v2/enrollment/details/${this.userConfig.username}`, {
       method: 'GET',
       headers: { ...this.getDefaultHeaders() },
     });
@@ -79,7 +79,7 @@ export default class AmericanVehicle extends Vehicle {
    * This is seems to always poll the modem directly, no caching
    */
   public async location(): Promise<VehicleLocation> {
-    const response = await this._request('/ac/v2/rcs/rfc/findMyCar', {
+    const response = await this._request('ac/v2/rcs/rfc/findMyCar', {
       method: 'GET',
       headers: { ...this.getDefaultHeaders() },
     });
@@ -176,8 +176,11 @@ export default class AmericanVehicle extends Vehicle {
 
     // using ... spread syntax to conditionally build body at the end 
     // avoids typescript's *ahem* nuances with changing things conditionally
+    // EVs (evc/fatc/start) take only the climate fields; Ims, username and vin belong to the
+    // combustion remote-start body (as in hyundai_kia_connect_api's start_climate)
+    const isEV = this.vehicleConfig.engineType === 'EV';
     const body = {
-      'Ims': 0,
+      ...(!isEV && { 'Ims': 0 }),
       'airCtrl': +mergedConfig.hvac, // use the unary method to convert to int
       'airTemp': {
         'unit': 1,
@@ -189,8 +192,10 @@ export default class AmericanVehicle extends Vehicle {
         'igniOnDuration': mergedConfig.duration,
         'seatHeaterVentInfo': seatClimateOptions,  // figured out what it is
       }),
-      'username': this.userConfig.username,
-      'vin': this.vehicleConfig.vin,
+      ...(!isEV && {
+        'username': this.userConfig.username,
+        'vin': this.vehicleConfig.vin,
+      }),
     };
 
     logger.debug(`starting car with payload: ${JSON.stringify(body)}`);
@@ -215,7 +220,9 @@ export default class AmericanVehicle extends Vehicle {
   }
 
   public async stop(): Promise<string> {
-    const response = await this._request('/ac/v2/rcs/rsc/stop', {
+    // EVs stop climate through the EV endpoint, matching start (as in hyundai_kia_connect_api)
+    const stopUrl = this.vehicleConfig.engineType === 'EV' ? 'ac/v2/evc/fatc/stop' : 'ac/v2/rcs/rsc/stop';
+    const response = await this._request(stopUrl, {
       method: 'POST',
       headers: {
         ...this.getDefaultHeaders(),
@@ -238,7 +245,7 @@ export default class AmericanVehicle extends Vehicle {
       ...input,
     };
 
-    const response = await this._request('/ac/v2/rcs/rvs/vehicleStatus', {
+    const response = await this._request('ac/v2/rcs/rvs/vehicleStatus', {
       method: 'GET',
       headers: {
         'REFRESH': statusConfig.refresh.toString(),
@@ -299,7 +306,7 @@ export default class AmericanVehicle extends Vehicle {
     formData.append('userName', this.userConfig.username || '');
     formData.append('vin', this.vehicleConfig.vin);
 
-    const response = await this._request('/ac/v2/rcs/rdo/on', {
+    const response = await this._request('ac/v2/rcs/rdo/on', {
       method: 'POST',
       headers: { ...this.getDefaultHeaders() },
       body: formData.toString(),
@@ -317,7 +324,7 @@ export default class AmericanVehicle extends Vehicle {
     formData.append('userName', this.userConfig.username || '');
     formData.append('vin', this.vehicleConfig.vin);
 
-    const response = await this._request('/ac/v2/rcs/rdo/off', {
+    const response = await this._request('ac/v2/rcs/rdo/off', {
       method: 'POST',
       headers: { ...this.getDefaultHeaders() },
       body: formData.toString(),
@@ -367,7 +374,10 @@ export default class AmericanVehicle extends Vehicle {
     // if we refreshed token make sure to apply it to the request
     options.headers.access_token = this.controller.session.accessToken;
 
-    const response = await got(`${this.controller.environment.baseUrl}/${service}`, {
+    // Join with exactly one slash: since 2026-12-02 Hyundai's gateway answers a path with "//"
+    // (e.g. https://…com//ac/v2/rcs/rvs/vehicleStatus) with a bare HTTP 400 and an empty body
+    const path = service.replace(/^\/+/, '');
+    const response = await got(`${this.controller.environment.baseUrl}/${path}`, {
       throwHttpErrors: false,
       ...options,
     });
